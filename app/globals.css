@@ -1,0 +1,76 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Instrument+Serif:ital@0;1&display=swap');
+@import 'tailwindcss';
+
+@theme {
+  --color-green-900: #1a2f1a;
+  --color-green-800: #2c4a2e;
+  --color-green-700: #3a6b3c;
+  --color-green-600: #4a8a4c;
+  --color-green-100: #eef4ee;
+  --color-beige-50: #faf8f3;
+  --color-beige-100: #f4efe4;
+  --color-beige-200: #e8e0cc;
+  --color-gray-50: #f8f8f7;
+  --color-gray-100: #f0efec;
+  --color-gray-200: #e4e2de;
+  --color-gray-300: #ccc9c4;
+  --color-gray-500: #8a8680;
+  --color-gray-700: #4a4844;
+  --color-gray-900: #1e1c1a;
+}
+
+html, body {
+  height: 100%;
+}
+
+body {
+  font-family: 'DM Sans', sans-serif;
+  background: #faf8f3;
+  color: #1e1c1a;
+}
+
+.font-serif {
+  font-family: 'Instrument Serif', serif;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #ccc9c4 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: #ccc9c4;
+  border-radius: 3px;
+}
+
+.page-enter {
+  animation: fadeIn 0.2s ease;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+input[type="range"] {
+  accent-color: #2c4a2e;
+}
+
+input:focus, select:focus, textarea:focus, button:focus-visible {
+  outline: 2px solid #2c4a2e;
+  outline-offset: 2px;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+}
