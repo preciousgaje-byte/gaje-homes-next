@@ -34,6 +34,20 @@ import {
 } from "@/types/real-estate";
 import { ADMIN_STORAGE_KEY } from "@/lib/storage-keys";
 import AuthModal from "./AuthModal";
+import { getSession, signOutSupabase } from "@/lib/supabase-auth";
+import { insertRow } from "@/lib/supabase-client";
+import { insertPaymentToSupabase } from "@/lib/supabase-payments";
+import {
+  addFavorite,
+  deleteSearchRow,
+  loadFavorites,
+  loadSavedSearches,
+  loadTours,
+  removeFavorite,
+  saveSearchRow,
+  saveTourRow,
+  updateSearchFrequency,
+} from "@/lib/supabase-userdata";
 import { Icon } from "./Icons";
 import NegrosMap from "./NegrosMap";
 import PropertyCard from "./PropertyCard";
@@ -137,7 +151,8 @@ export default function App() {
       const raw = localStorage.getItem("gaje_negros_state_v1");
       if (!raw) return;
       const parsed = JSON.parse(raw);
-      if (parsed.user) setUser(parsed.user);
+      // The signed-in customer now comes from the Supabase session (below),
+      // not from old saved local data.
       if (Array.isArray(parsed.favoriteIds)) setFavoriteIds(parsed.favoriteIds);
       if (Array.isArray(parsed.compareIds)) setCompareIds(parsed.compareIds);
       if (Array.isArray(parsed.savedSearches)) setSavedSearches(parsed.savedSearches);
@@ -147,6 +162,50 @@ export default function App() {
       // ignore storage errors
     }
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    getSession().then((session) => {
+      if (cancelled) return;
+      setUser(
+        session
+          ? {
+              id: session.user.id,
+              name:
+                session.user.full_name ||
+                session.user.email.split("@")[0],
+              email: session.user.email,
+              phone: session.user.phone || "",
+            }
+          : null
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // When a customer signs in (or the page reloads while signed in), load their
+  // saved homes, saved searches and tours from Supabase.
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) return;
+    let cancelled = false;
+    (async () => {
+      const [favs, searches, tours] = await Promise.all([
+        loadFavorites(userId),
+        loadSavedSearches(userId),
+        loadTours(userId),
+      ]);
+      if (cancelled) return;
+      if (favs) setFavoriteIds(favs);
+      if (searches) setSavedSearches(searches);
+      if (tours) setScheduledTours(tours);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
 
   useEffect(() => {
     try {
@@ -244,11 +303,12 @@ export default function App() {
   }, [properties, filters, sortBy]);
 
   const toggleFavorite = (id: number) => {
-    setFavoriteIds((prev) => {
-      const exists = prev.includes(id);
-      notify(exists ? "Removed from Saved Homes" : "Saved to Favorites");
-      return exists ? prev.filter((x) => x !== id) : [...prev, id];
-    });
+    const exists = favoriteIds.includes(id);
+    notify(exists ? "Removed from Saved Homes" : "Saved to Favorites");
+    setFavoriteIds(exists ? favoriteIds.filter((x) => x !== id) : [...favoriteIds, id]);
+    if (user?.id) {
+      void (exists ? removeFavorite(user.id, id) : addFavorite(user.id, id));
+    }
   };
 
   const toggleCompare = (id: number) => {
@@ -279,6 +339,7 @@ export default function App() {
       createdAt: new Date().toLocaleDateString("en-PH"),
     };
     setSavedSearches((prev) => [item, ...prev]);
+    if (user?.id) void saveSearchRow(user.id, item);
     notify(`Saved "${name}" (${frequency} ${channel} alerts)`);
   };
 
@@ -300,6 +361,7 @@ export default function App() {
       agentName: property.agent.name,
     };
     setScheduledTours((prev) => [tour, ...prev]);
+    if (user?.id) void saveTourRow(user.id, tour);
     notify(`${tourType} tour scheduled for ${date} at ${timeSlot}`);
   };
 
@@ -329,9 +391,22 @@ export default function App() {
       timestamp: "Just now",
     };
     setMessages((prev) => [...prev, userMsg, autoReply]);
+    const inquiryId = "INQ-" + Date.now();
+    void insertRow("inquiries", {
+      id: inquiryId,
+      property_id: property.id,
+      property_title: property.title,
+      name,
+      email,
+      phone,
+      message: text,
+      pipeline: "New",
+      notes: "",
+      user_id: user?.id ?? null,
+    });
     setInquiries((prev) => [
       {
-        id: "INQ-" + Date.now(),
+        id: inquiryId,
         propertyId: property.id,
         propertyTitle: property.title,
         name,
@@ -398,7 +473,12 @@ export default function App() {
         messagesCount={messages.length}
         onOpenAuth={() => setShowAuthModal(true)}
         onSignOut={() => {
+          void signOutSupabase();
           setUser(null);
+          setFavoriteIds([]);
+          setSavedSearches([]);
+          setScheduledTours([]);
+          setMessages([]);
           notify("Signed out");
         }}
         onOpenDashboard={openDashboardWithAuthCheck}
@@ -674,6 +754,21 @@ export default function App() {
             setReservations(nextRes);
             setProperties(nextProps);
             pushAudit("Confirmed Reservation", record.propertyTitle);
+            // Save to Supabase: this customer + whether it is a rent or a buy
+            void insertRow("reservations", {
+              id: record.id,
+              property_id: record.propertyId,
+              property_title: record.propertyTitle,
+              property_price: record.propertyPrice,
+              reservation_fee: record.reservationFee,
+              reservation_date: record.date,
+              customer_name: record.customerName,
+              customer_email: record.customerEmail,
+              customer_phone: record.customerPhone,
+              status: record.status,
+              user_id: user?.id ?? null,
+              transaction_type: selectedProperty.mode === "rent" ? "rent" : "buy",
+            });
             try {
               const adm = JSON.parse(localStorage.getItem(ADMIN_STORAGE_KEY) || "{}");
               localStorage.setItem(
@@ -687,6 +782,29 @@ export default function App() {
             const nextPay = [record, ...payments];
             setPayments(nextPay);
             pushAudit("Recorded Payment", `${record.refNumber} (${record.propertyTitle})`);
+            const latestRes = reservations.find(
+              (r) => r.propertyId === record.propertyId
+            );
+            void insertPaymentToSupabase({
+              reservation_id: latestRes?.id ?? null,
+              property_id: record.propertyId,
+              property_title: record.propertyTitle,
+              user_id: user?.id ?? null,
+              transaction_type: selectedProperty.mode === "rent" ? "rent" : "buy",
+              property_price: selectedProperty.price,
+              reservation_fee: 50000,
+              down_payment: 0,
+              amount_paid: record.amountPaid,
+              remaining_balance: record.remainingBalance,
+              payment_type: record.paymentType,
+              payment_method: record.method,
+              payment_schedule: "",
+              reference_number: record.refNumber,
+              status: "Confirmed",
+              interest_rate: siteSettings.defaultInterestRate,
+              loan_term_years: siteSettings.defaultLoanTermYears,
+              estimated_monthly_payment: 0,
+            });
             try {
               const adm = JSON.parse(localStorage.getItem(ADMIN_STORAGE_KEY) || "{}");
               localStorage.setItem(
@@ -732,10 +850,12 @@ export default function App() {
             setSavedSearches((prev) =>
               prev.map((s) => (s.id === id ? { ...s, frequency: freq } : s))
             );
+            if (user?.id) void updateSearchFrequency(id, freq);
             notify(`Updated alert frequency to ${freq}`);
           }}
           onDeleteSavedSearch={(id) => {
             setSavedSearches((prev) => prev.filter((s) => s.id !== id));
+            if (user?.id) void deleteSearchRow(id);
           }}
           onSendChatReply={handleChatReply}
         />

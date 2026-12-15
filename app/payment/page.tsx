@@ -12,6 +12,7 @@ import {
   SupabasePaymentPayload,
 } from "@/lib/supabase-payments";
 import { PaymentMethod, PaymentRecord } from "@/types/real-estate";
+import { getSession } from "@/lib/supabase-auth";
 
 const APPROVED_METHODS: PaymentMethod[] = [
   "Bank Transfer",
@@ -91,9 +92,10 @@ function PaymentContent() {
       ? `20% down payment due within 30 days (less ${peso(reservationFee)} reservation fee)`
       : `Monthly amortization for ${loanTermYears} years at ${interestRate}% p.a.`;
 
-  const handleSubmit = (e: React.SyntheticEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: React.SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
     setSubmitting(true);
+    const session = await getSession();
 
     const generatedRef =
       "TXN-" + Math.random().toString(36).slice(2, 10).toUpperCase();
@@ -115,7 +117,9 @@ function PaymentContent() {
     const supabasePayload: SupabasePaymentPayload = {
       reservation_id: params.get("reservationId"),
       property_id: property.id,
-      user_id: null,
+      property_title: property.title,
+      user_id: session?.user.id ?? null,
+      transaction_type: property.mode === "rent" ? "rent" : "buy",
       property_price: property.price,
       reservation_fee: reservationFee,
       down_payment: requiredDownPayment,
@@ -177,7 +181,7 @@ function PaymentContent() {
     }
 
     // Sync to Supabase in the background so confirmation is instant
-    void insertPaymentToSupabase(supabasePayload);
+    await insertPaymentToSupabase(supabasePayload);
 
     router.push("/payment/confirmation");
   };

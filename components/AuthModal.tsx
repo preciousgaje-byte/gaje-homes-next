@@ -3,6 +3,13 @@
 import React, { useState } from "react";
 import { UserProfile } from "@/types/real-estate";
 import { Icon } from "./Icons";
+import { isSupabaseConfigured } from "@/lib/supabase-client";
+import {
+  SupabaseSession,
+  sendPasswordReset,
+  signInWithEmail,
+  signUpWithEmail,
+} from "@/lib/supabase-auth";
 
 interface AuthModalProps {
   onClose: () => void;
@@ -29,6 +36,7 @@ export default function AuthModal({ onClose, onSignIn }: AuthModalProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
+  const [loading, setLoading] = useState(false);
 
   const switchMode = (next: Mode) => {
     setMode(next);
@@ -38,8 +46,19 @@ export default function AuthModal({ onClose, onSignIn }: AuthModalProps) {
     setConfirm("");
   };
 
-  const handleSubmit = (e: React.SyntheticEvent<HTMLFormElement>) => {
+  const finish = (session: SupabaseSession) => {
+    onSignIn({
+      id: session.user.id,
+      name: session.user.full_name || toDisplayName(session.user.email),
+      email: session.user.email,
+      phone: session.user.phone || "",
+    });
+    onClose();
+  };
+
+  const handleSubmit = async (e: React.SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (loading) return;
     setError("");
     setInfo("");
 
@@ -51,6 +70,13 @@ export default function AuthModal({ onClose, onSignIn }: AuthModalProps) {
     }
 
     if (mode === "forgot") {
+      setLoading(true);
+      const r = await sendPasswordReset(cleanEmail);
+      setLoading(false);
+      if (!r.ok) {
+        setError(r.error);
+        return;
+      }
       setInfo(`If an account exists for ${cleanEmail}, a reset link is on its way.`);
       return;
     }
@@ -71,12 +97,42 @@ export default function AuthModal({ onClose, onSignIn }: AuthModalProps) {
       }
     }
 
-    onSignIn({
-      name: mode === "signup" ? name.trim() : toDisplayName(cleanEmail),
-      email: cleanEmail,
-      phone: phone.trim(),
-    });
-    onClose();
+    if (!isSupabaseConfigured()) {
+      setError("Sign-in is not available right now (Supabase is not configured).");
+      return;
+    }
+
+    setLoading(true);
+    if (mode === "signup") {
+      const r = await signUpWithEmail({
+        email: cleanEmail,
+        password,
+        fullName: name.trim(),
+        phone: phone.trim(),
+      });
+      setLoading(false);
+      if (!r.ok) {
+        setError(r.error);
+        return;
+      }
+      if (r.session) {
+        finish(r.session);
+      } else {
+        setMode("signin");
+        setPassword("");
+        setConfirm("");
+        setInfo("Account created! Check your email to confirm it, then sign in.");
+      }
+      return;
+    }
+
+    const r = await signInWithEmail(cleanEmail, password);
+    setLoading(false);
+    if (!r.ok) {
+      setError(r.error);
+      return;
+    }
+    if (r.session) finish(r.session);
   };
 
   const heading =
@@ -229,9 +285,16 @@ export default function AuthModal({ onClose, onSignIn }: AuthModalProps) {
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
               type="submit"
-              className="rounded-lg bg-green-900 px-6 py-3 text-sm font-semibold text-white transition hover:bg-green-800"
+              disabled={loading}
+              className="rounded-lg bg-green-900 px-6 py-3 text-sm font-semibold text-white transition hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {mode === "signin" ? "Sign in" : mode === "signup" ? "Create account" : "Send reset link"}
+              {loading
+                ? "Please wait…"
+                : mode === "signin"
+                  ? "Sign in"
+                  : mode === "signup"
+                    ? "Create account"
+                    : "Send reset link"}
             </button>
             {mode === "signin" && (
               <button

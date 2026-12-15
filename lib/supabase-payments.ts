@@ -1,4 +1,8 @@
+import { getSession } from "./supabase-auth";
+
 export interface SupabasePaymentPayload {
+  transaction_type?: "buy" | "rent";
+  property_title?: string;
   reservation_id: string | null;
   property_id: number;
   user_id: string | null;
@@ -35,14 +39,17 @@ export async function insertPaymentToSupabase(
   }
 
   try {
+    const session = await getSession();
+    const bearer = session?.access_token || apiKey;
+    if (session && !payload.user_id) payload = { ...payload, user_id: session.user.id };
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
+    const timer = setTimeout(() => controller.abort(), 6000);
     const res = await fetch(`${url}/rest/v1/payments`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         apikey: apiKey,
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${bearer}`,
         Prefer: "return=minimal",
       },
       body: JSON.stringify(payload),

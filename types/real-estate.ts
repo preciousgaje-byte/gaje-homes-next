@@ -206,6 +206,7 @@ export interface AgentMessage {
 }
 
 export interface UserProfile {
+  id?: string; // Supabase auth user id
   name: string;
   email: string;
   phone: string;
@@ -222,6 +223,7 @@ export interface ReservationRecord {
   customerEmail: string;
   customerPhone: string;
   status: "Pending" | "Confirmed" | "Cancelled";
+  transactionType?: "buy" | "rent";
 }
 
 export interface PaymentRecord {
@@ -235,6 +237,7 @@ export interface PaymentRecord {
   remainingBalance: number;
   date: string;
   status: "Pending Verification" | "Verified";
+  transactionType?: "buy" | "rent";
 }
 
 export interface InquiryLead {

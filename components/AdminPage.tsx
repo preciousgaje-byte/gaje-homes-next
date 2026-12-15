@@ -33,6 +33,16 @@ import {
   ADMIN_STORAGE_KEY,
 } from "@/lib/storage-keys";
 import { Icon } from "./Icons";
+import { isSupabaseConfigured } from "@/lib/supabase-client";
+import { getSession, signInWithEmail, signOutSupabase } from "@/lib/supabase-auth";
+import {
+  isAdminUser,
+  loadAdminData,
+  setInquiryNotes,
+  setInquiryPipeline,
+  setPaymentStatus,
+  setUserStatus,
+} from "@/lib/supabase-admin";
 
 type AdminTab =
   | "overview"
@@ -45,9 +55,12 @@ type AdminTab =
 
 export default function AdminPage() {
   const [isAuthed, setIsAuthed] = useState(false);
-  const [adminEmail, setAdminEmail] = useState("admin@gajehomes.ph");
-  const [adminPassword, setAdminPassword] = useState("gaje-admin-2026");
+  const [adminEmail, setAdminEmail] = useState("");
+  const [adminPassword, setAdminPassword] = useState("");
   const [authError, setAuthError] = useState("");
+  const [loggingIn, setLoggingIn] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState("");
 
   const [tab, setTab] = useState<AdminTab>("overview");
   const [properties, setProperties] = useState<Property[]>(INITIAL_PROPERTIES);
@@ -93,8 +106,13 @@ export default function AdminPage() {
 
   useEffect(() => {
     try {
-      const session = localStorage.getItem(ADMIN_AUTH_KEY);
-      if (session === "true") setIsAuthed(true);
+      // With Supabase on, access comes from a real admin session (checked below)
+      if (
+        !isSupabaseConfigured() &&
+        localStorage.getItem(ADMIN_AUTH_KEY) === "true"
+      ) {
+        setIsAuthed(true);
+      }
       const raw = localStorage.getItem(ADMIN_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
@@ -164,22 +182,91 @@ export default function AdminPage() {
     ]);
   };
 
-  const handleLogin = (e: React.SyntheticEvent<HTMLFormElement>) => {
+  // Reload customers, reservations, payments and inquiries from Supabase
+  const refreshFromSupabase = async () => {
+    if (!isSupabaseConfigured()) return;
+    setSyncing(true);
+    const r = await loadAdminData();
+    setSyncing(false);
+    if (!r.ok) {
+      setSyncMsg(r.error);
+      return;
+    }
+    setReservations(r.data.reservations);
+    setPayments(r.data.payments);
+    setInquiries(r.data.inquiries);
+    setUsers(r.data.users);
+    setSyncMsg(`Synced with Supabase at ${new Date().toLocaleTimeString("en-PH")}`);
+  };
+
+  // Restore an existing admin session after a page refresh
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    let cancelled = false;
+    (async () => {
+      const session = await getSession();
+      if (!session || cancelled) return;
+      if (await isAdminUser(session.user.id)) {
+        if (!cancelled) {
+          setAdminEmail(session.user.email);
+          setIsAuthed(true);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Load live data once signed in, then keep it fresh every 30 seconds
+  useEffect(() => {
+    if (!isAuthed || !isSupabaseConfigured()) return;
+    void refreshFromSupabase();
+    const timer = setInterval(() => void refreshFromSupabase(), 30000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthed]);
+
+  const handleLogin = async (e: React.SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!adminEmail.trim() || !adminPassword.trim()) {
       setAuthError("Please enter your administrator email and password.");
       return;
     }
     setAuthError("");
-    setIsAuthed(true);
-    try {
-      localStorage.setItem(ADMIN_AUTH_KEY, "true");
-    } catch {
-      // ignore
+
+    if (!isSupabaseConfigured()) {
+      setIsAuthed(true);
+      try {
+        localStorage.setItem(ADMIN_AUTH_KEY, "true");
+      } catch {
+        // ignore
+      }
+      return;
     }
+
+    setLoggingIn(true);
+    const r = await signInWithEmail(adminEmail.trim().toLowerCase(), adminPassword);
+    if (!r.ok || !r.session) {
+      setLoggingIn(false);
+      setAuthError(r.ok ? "Please confirm your email first." : r.error);
+      return;
+    }
+    const allowed = await isAdminUser(r.session.user.id);
+    setLoggingIn(false);
+    if (!allowed) {
+      await signOutSupabase();
+      setAuthError(
+        "This account is not an administrator. Add it to the admins table in Supabase (see supabase/admin.sql)."
+      );
+      return;
+    }
+    setAdminPassword("");
+    setIsAuthed(true);
   };
 
   const handleSignOut = () => {
+    void signOutSupabase();
     setIsAuthed(false);
     try {
       localStorage.removeItem(ADMIN_AUTH_KEY);
@@ -234,14 +321,15 @@ export default function AdminPage() {
             )}
             <button
               type="submit"
-              className="w-full rounded-xl bg-green-800 py-2.5 text-sm font-semibold text-white hover:bg-green-900 transition"
+              disabled={loggingIn}
+              className="w-full rounded-xl bg-green-800 py-2.5 text-sm font-semibold text-white hover:bg-green-900 transition disabled:opacity-60"
             >
-              Sign In to Admin Dashboard
+              {loggingIn ? "Signing in…" : "Sign In to Admin Dashboard"}
             </button>
           </form>
 
           <div className="mt-5 flex items-center justify-between border-t border-gray-100 pt-4 text-xs text-gray-500">
-            <span>Isolated from customer session</span>
+            <span>Administrators only</span>
             <a href="/" className="font-semibold text-green-800 hover:underline">
               Customer Storefront →
             </a>
@@ -427,6 +515,19 @@ export default function AdminPage() {
         </nav>
 
         <div className="border-t border-white/10 p-4 text-xs space-y-2">
+          {isSupabaseConfigured() && (
+            <div className="rounded-xl bg-white/10 p-2.5 text-[11px] text-green-100">
+              <div className="mb-1.5 leading-snug">{syncMsg || "Connecting to Supabase…"}</div>
+              <button
+                type="button"
+                onClick={() => void refreshFromSupabase()}
+                disabled={syncing}
+                className="w-full rounded-lg bg-white px-2 py-1.5 font-semibold text-green-900 disabled:opacity-60"
+              >
+                {syncing ? "Refreshing…" : "Refresh data"}
+              </button>
+            </div>
+          )}
           <a
             href="/"
             className="block w-full rounded-xl bg-white/10 px-3 py-2 text-center font-semibold text-white hover:bg-white/20"
@@ -767,9 +868,9 @@ export default function AdminPage() {
                         <div className="font-bold text-gray-900">{inq.name} · <span className="font-normal text-gray-500">{inq.email} / {inq.phone}</span></div>
                         <div className="text-green-800 font-semibold">{inq.propertyTitle}</div>
                         <p className="text-gray-700">{inq.message}</p>
-                        <input type="text" placeholder="Add internal follow-up note..." value={inq.notes} onChange={(e) => setInquiries(inquiries.map((x) => (x.id === inq.id ? { ...x, notes: e.target.value } : x)))} className="mt-1 w-full rounded-lg border border-gray-200 bg-beige-50 px-2.5 py-1 text-[11px]" />
+                        <input type="text" placeholder="Add internal follow-up note..." value={inq.notes} onChange={(e) => setInquiries(inquiries.map((x) => (x.id === inq.id ? { ...x, notes: e.target.value } : x)))} onBlur={(e) => { void setInquiryNotes(inq.id, e.target.value); }} className="mt-1 w-full rounded-lg border border-gray-200 bg-beige-50 px-2.5 py-1 text-[11px]" />
                       </div>
-                      <select value={inq.pipeline} onChange={(e) => { setInquiries(inquiries.map((x) => (x.id === inq.id ? { ...x, pipeline: e.target.value as InquiryLead["pipeline"] } : x))); pushAudit("Updated Lead Pipeline", `${inq.name} -> ${e.target.value}`); }} className="rounded-lg border border-gray-300 px-2.5 py-1.5 font-semibold">
+                      <select value={inq.pipeline} onChange={(e) => { setInquiries(inquiries.map((x) => (x.id === inq.id ? { ...x, pipeline: e.target.value as InquiryLead["pipeline"] } : x))); pushAudit("Updated Lead Pipeline", `${inq.name} -> ${e.target.value}`); void setInquiryPipeline(inq.id, e.target.value); }} className="rounded-lg border border-gray-300 px-2.5 py-1.5 font-semibold">
                         <option>New</option><option>Contacted</option><option>Scheduled</option><option>Closed</option><option>Spam</option>
                       </select>
                     </div>
@@ -783,7 +884,7 @@ export default function AdminPage() {
                   <div className="space-y-2">
                     {reservations.map((r) => (
                       <div key={r.id} className="rounded-2xl border border-gray-200 bg-white p-3.5 text-xs">
-                        <div className="flex justify-between font-bold"><span>{r.propertyTitle}</span><span className="text-green-800">{r.status}</span></div>
+                        <div className="flex justify-between font-bold"><span>{r.propertyTitle}{r.transactionType && <span className="ml-1.5 rounded-full bg-beige-100 px-2 py-0.5 text-[10px] font-bold uppercase text-green-900">{r.transactionType === "rent" ? "Rent" : "Buy"}</span>}</span><span className="text-green-800">{r.status}</span></div>
                         <div className="text-gray-500">{r.customerName} · {r.date} · Fee {peso(r.reservationFee)}</div>
                       </div>
                     ))}
@@ -794,8 +895,8 @@ export default function AdminPage() {
                   <div className="space-y-2">
                     {payments.map((pay) => (
                       <div key={pay.id} className="flex items-center justify-between gap-2 rounded-2xl border border-gray-200 bg-white p-3.5 text-xs">
-                        <div><div className="font-bold">{pay.propertyTitle} ({pay.paymentType})</div><div className="text-gray-500">{pay.refNumber} · {pay.method} · Paid {peso(pay.amountPaid)}</div></div>
-                        <button type="button" onClick={() => { setPayments(payments.map((x) => (x.id === pay.id ? { ...x, status: x.status === "Verified" ? "Pending Verification" : "Verified" } : x))); pushAudit("Updated Payment Status", pay.refNumber); }} className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${pay.status === "Verified" ? "bg-green-100 text-green-900" : "bg-amber-100 text-amber-800"}`}>
+                        <div><div className="font-bold">{pay.propertyTitle} ({pay.paymentType}){pay.transactionType && <span className="ml-1.5 rounded-full bg-beige-100 px-2 py-0.5 text-[10px] font-bold uppercase text-green-900">{pay.transactionType === "rent" ? "Rent" : "Buy"}</span>}</div><div className="text-gray-500">{pay.refNumber} · {pay.method} · Paid {peso(pay.amountPaid)}</div></div>
+                        <button type="button" onClick={() => { setPayments(payments.map((x) => (x.id === pay.id ? { ...x, status: x.status === "Verified" ? "Pending Verification" : "Verified" } : x))); pushAudit("Updated Payment Status", pay.refNumber); void setPaymentStatus(pay.id, pay.status === "Verified" ? "Pending Verification" : "Verified"); }} className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${pay.status === "Verified" ? "bg-green-100 text-green-900" : "bg-amber-100 text-amber-800"}`}>
                           {pay.status}
                         </button>
                       </div>
@@ -813,7 +914,7 @@ export default function AdminPage() {
                 {users.map((u) => (
                   <div key={u.id} className="flex items-center justify-between rounded-2xl border border-gray-200 bg-white p-3.5 text-xs">
                     <div><div className="font-bold text-gray-900">{u.name}</div><div className="text-gray-500">{u.email} · {u.savedCount} saved · Joined {u.joinedAt}</div></div>
-                    <button type="button" onClick={() => { setUsers(users.map((x) => (x.id === u.id ? { ...x, status: x.status === "Active" ? "Suspended" : "Active" } : x))); pushAudit("Updated User Status", u.email); }} className={`rounded-full px-3 py-1 font-semibold ${u.status === "Active" ? "bg-green-100 text-green-900" : "bg-red-100 text-red-700"}`}>
+                    <button type="button" onClick={() => { setUsers(users.map((x) => (x.id === u.id ? { ...x, status: x.status === "Active" ? "Suspended" : "Active" } : x))); pushAudit("Updated User Status", u.email); void setUserStatus(u.id, u.status === "Active" ? "Suspended" : "Active"); }} className={`rounded-full px-3 py-1 font-semibold ${u.status === "Active" ? "bg-green-100 text-green-900" : "bg-red-100 text-red-700"}`}>
                       {u.status}
                     </button>
                   </div>

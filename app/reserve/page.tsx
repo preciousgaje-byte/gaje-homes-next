@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ADMIN_STORAGE_KEY } from "@/lib/storage-keys";
 import { insertRow } from "@/lib/supabase-client";
+import { getSession } from "@/lib/supabase-auth";
 import { Icon } from "@/components/Icons";
 import { INITIAL_PROPERTIES } from "@/data/admin-seed";
 import { peso } from "@/data/negros-properties";
@@ -27,8 +28,9 @@ function ReserveContent() {
   const [reservationDate] = useState(new Date().toISOString().slice(0, 10));
   const [confirmed, setConfirmed] = useState(false);
 
-  const handleSubmit = (e: React.SyntheticEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: React.SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
+    const session = await getSession();
     const record: ReservationRecord = {
       id: "RES-" + Math.random().toString(36).slice(2, 8).toUpperCase(),
       propertyId: property.id,
@@ -65,6 +67,8 @@ function ReserveContent() {
       customer_email: record.customerEmail,
       customer_phone: record.customerPhone,
       status: record.status,
+      user_id: session?.user.id ?? null,
+      transaction_type: property.mode === "rent" ? "rent" : "buy",
     });
 
     setConfirmed(true);
